@@ -7,12 +7,15 @@ export default async function handler(req, res) {
   try {
     const origin = "https://madelaines-garden.vercel.app";
     const proxyUrl = origin + "/__clerk";
+    const secretKey = process.env.CLERK_SECRET_KEY;
+
+    if (!secretKey) {
+      return res.status(500).json({ error: "Clerk secret missing" });
+    }
 
     const incoming = new URL(req.url, origin);
-    const path = incoming.pathname.replace(
-      /^\/api\/__clerk/,
-      ""
-    );
+    const path = incoming.pathname.replace(/^\/api\/__clerk/, "");
+
     const target = new URL(
       path + incoming.search,
       "https://frontend-api.clerk.dev"
@@ -23,9 +26,7 @@ export default async function handler(req, res) {
     for (const [key, value] of Object.entries(req.headers)) {
       if (
         value &&
-        !["host", "connection", "content-length"].includes(
-          key.toLowerCase()
-        )
+        !["host", "connection", "content-length"].includes(key.toLowerCase())
       ) {
         headers.set(
           key,
@@ -35,17 +36,18 @@ export default async function handler(req, res) {
     }
 
     headers.set("Clerk-Proxy-Url", proxyUrl);
-    headers.set("Clerk-Secret-Key", process.env.CLERK_SECRET_KEY);
+    headers.set("Clerk-Secret-Key", secretKey);
 
-    const forwarded = req.headers["x-forwarded-for"];
-    if (forwarded) {
-      headers.set(
-        "X-Forwarded-For",
-        String(forwarded).split(",")[0].trim()
-      );
+    const clientIp = req.headers["x-vercel-forwarded-for"];
+
+    if (!clientIp) {
+      return res.status(400).json({ error: "Client IP unavailable" });
     }
 
+    headers.set("X-Forwarded-For", String(clientIp).split(",")[0].trim());
+
     let body;
+
     if (!["GET", "HEAD"].includes(req.method)) {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
@@ -71,17 +73,16 @@ export default async function handler(req, res) {
       }
     });
 
-    let location = response.headers.get("location");
+    const location = response.headers.get("location");
+
     if (location) {
-      location = location.replace(
-        "https://frontend-api.clerk.dev",
-        proxyUrl
+      res.setHeader(
+        "Location",
+        location.replace("https://frontend-api.clerk.dev", proxyUrl)
       );
-      res.setHeader("Location", location);
     }
 
-    const data = Buffer.from(await response.arrayBuffer());
-    res.end(data);
+    res.end(Buffer.from(await response.arrayBuffer()));
   } catch (error) {
     console.error("Clerk proxy error:", error);
     res.status(500).json({ error: "Clerk proxy failed" });
